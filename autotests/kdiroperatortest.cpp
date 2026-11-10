@@ -9,8 +9,13 @@
 #include <KDirLister>
 #include <KSharedConfig>
 #include <QDir>
+#include <QContextMenuEvent>
+#include <QHeaderView>
+#include <QMenu>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 #include <QTreeView>
 #include <kdiroperator.h>
 
@@ -259,6 +264,103 @@ private Q_SLOTS:
      * the directory browser should show the directory of the file instead of showing an error.
      * \sa https://bugs.kde.org/459900
      */
+    void testDetailViewSidePadding_data()
+    {
+        QTest::addColumn<KFile::FileView>("viewMode");
+        QTest::newRow("detail") << KFile::Detail;
+        QTest::newRow("detailtree") << KFile::DetailTree;
+    }
+
+    // Like in Dolphin, the ends of each row are background, so there is always space to click
+    void testDetailViewSidePadding()
+    {
+        QFETCH(KFile::FileView, viewMode);
+
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        for (const QString &name : {QStringLiteral("a.txt"), QStringLiteral("b.txt")}) {
+            QFile file(tempDir.filePath(name));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+        }
+        QVERIFY(QDir(tempDir.path()).mkdir(QStringLiteral("sub")));
+        QFile subFile(tempDir.filePath(QStringLiteral("sub/c.txt")));
+        QVERIFY(subFile.open(QIODevice::WriteOnly));
+        const QUrl dirUrl = QUrl::fromLocalFile(tempDir.path());
+
+        KDirOperator dirOp(dirUrl);
+        dirOp.resize(600, 400);
+        dirOp.show();
+        dirOp.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&dirOp));
+        dirOp.setViewMode(viewMode);
+
+        auto *view = qobject_cast<QTreeView *>(dirOp.view());
+        QVERIFY(view);
+        QTRY_COMPARE(view->model()->rowCount(), 3);
+
+        auto rowOf = [view](const QString &name) {
+            const QModelIndexList matches = view->model()->match(view->model()->index(0, 0), Qt::DisplayRole, name, 1, Qt::MatchExactly);
+            return matches.isEmpty() ? QModelIndex() : matches.first();
+        };
+        const QModelIndex fileIndex = rowOf(QStringLiteral("a.txt"));
+        const QModelIndex dirIndex = rowOf(QStringLiteral("sub"));
+        QVERIFY(fileIndex.isValid());
+        QVERIFY(dirIndex.isValid());
+
+        const int rowLeft = view->columnViewportPosition(0);
+        const int rowRight = rowLeft + view->header()->length();
+        const int padding = view->indentation();
+        const int fileY = view->visualRect(fileIndex).center().y();
+        const QPoint leadingPadding(rowLeft + padding / 2, fileY);
+        const QPoint trailingPadding(rowRight - padding / 2, fileY);
+        const QPoint content(rowLeft + padding + 30, fileY);
+
+        QCOMPARE(view->indexAt(content).siblingAtColumn(0), fileIndex);
+        QVERIFY(!view->indexAt(leadingPadding).isValid());
+        QVERIFY(!view->indexAt(trailingPadding).isValid());
+
+        // A click in either padding deselects
+        for (const QPoint &pos : {leadingPadding, trailingPadding}) {
+            QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, content);
+            QCOMPARE(dirOp.selectedItems().size(), 1);
+            QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, pos);
+            QVERIFY(dirOp.selectedItems().isEmpty());
+        }
+
+        // The context menu there is the one of the current folder, like for empty space
+        KFileItem menuItem;
+        connect(&dirOp, &KDirOperator::contextMenuAboutToShow, this, [&menuItem](const KFileItem &item, QMenu *menu) {
+            menuItem = item;
+            QTimer::singleShot(0, menu, &QMenu::close);
+        });
+        auto openContextMenu = [view](const QPoint &pos) {
+            QContextMenuEvent event(QContextMenuEvent::Mouse, pos, view->viewport()->mapToGlobal(pos));
+            QCoreApplication::sendEvent(view->viewport(), &event);
+        };
+        openContextMenu(content);
+        QCOMPARE(menuItem.name(), QStringLiteral("a.txt"));
+        for (const QPoint &pos : {leadingPadding, trailingPadding}) {
+            menuItem = KFileItem();
+            openContextMenu(pos);
+            QCOMPARE(menuItem.url().adjusted(QUrl::StripTrailingSlash), dirUrl.adjusted(QUrl::StripTrailingSlash));
+        }
+
+        // In the tree view, the top-level expanders in the leading padding still work, without deselecting
+        const QPoint dirExpander(rowLeft + padding / 2, view->visualRect(dirIndex).center().y());
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, content);
+        QTest::mouseClick(view->viewport(), Qt::RightButton, {}, dirExpander);
+        QVERIFY(!view->isExpanded(dirIndex));
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, content);
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, dirExpander);
+        if (viewMode == KFile::DetailTree) {
+            QVERIFY(view->isExpanded(dirIndex));
+            QCOMPARE(dirOp.selectedItems().size(), 1);
+        } else {
+            QVERIFY(!view->isExpanded(dirIndex));
+            QVERIFY(dirOp.selectedItems().isEmpty());
+        }
+    }
+
     void test_bug459900()
     {
         KDirOperator dirOp;
