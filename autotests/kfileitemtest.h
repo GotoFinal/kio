@@ -65,6 +65,9 @@ private Q_SLOTS:
     // KFileItemListProperties tests
     void testListProperties_data();
     void testListProperties();
+    void testListPropertiesWriting_data();
+    void testListPropertiesWriting();
+    void testListPropertiesWritingUsesListedPermissions();
 #ifndef Q_OS_WIN
     void testNonWritableDirectory();
 #endif

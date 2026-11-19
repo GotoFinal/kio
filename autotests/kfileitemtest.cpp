@@ -834,6 +834,117 @@ void KFileItemTest::testListProperties()
     QCOMPARE(props.mimeGroup(), expectedMimeGroup);
 }
 
+void KFileItemTest::testListPropertiesWriting_data()
+{
+    QTest::addColumn<QString>("itemDescriptions");
+    QTest::addColumn<bool>("expectedWriting");
+
+    // w: writable file, r: read-only file, l: symlink to a read-only file, W: writable file in a second directory,
+    // R: read-only file in a second directory, h: http url
+    QTest::newRow("one writable") << "w" << true;
+    QTest::newRow("one read-only") << "r" << false;
+    QTest::newRow("all writable") << "wwww" << true;
+    QTest::newRow("read-only first") << "rwww" << false;
+    QTest::newRow("read-only second") << "wrww" << false;
+    QTest::newRow("read-only last") << "wwwr" << false;
+    QTest::newRow("link to read-only last") << "wwwl" << false;
+    QTest::newRow("two directories, all writable") << "wwWW" << true;
+    QTest::newRow("two directories, read-only in second") << "wwWR" << false;
+    QTest::newRow("two directories, read-only in first") << "wrWW" << false;
+    QTest::newRow("remote first") << "hww" << true; // http supports writing
+    QTest::newRow("remote last") << "wwh" << true;
+    QTest::newRow("remote and read-only") << "hwr" << false;
+}
+
+void KFileItemTest::testListPropertiesWriting()
+{
+#ifdef Q_OS_UNIX
+    if (geteuid() == 0) {
+        QSKIP("Everything is writable for root");
+    }
+#endif
+    QFETCH(QString, itemDescriptions);
+    QFETCH(bool, expectedWriting);
+
+    QTemporaryDir tempDir;
+    QVERIFY(QDir(tempDir.path()).mkdir(QStringLiteral("second")));
+    KFileItemList items;
+    for (int i = 0; i < itemDescriptions.size(); ++i) {
+        const char description = itemDescriptions[i].toLatin1();
+        if (description == 'h') {
+            items << KFileItem(QUrl(QStringLiteral("http://www.kde.org")), QString(), KFileItem::Unknown);
+            continue;
+        }
+        const bool inSecondDirectory = description == 'W' || description == 'R';
+        const QString fileName = tempDir.path() + (inSecondDirectory ? "/second/file" : "/file") + QString::number(i);
+        QFile file(fileName);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.close();
+        if (description == 'r' || description == 'R' || description == 'l') {
+            QVERIFY(file.setPermissions(QFile::ReadOwner));
+        }
+        if (description == 'l') {
+            const QString linkName = fileName + QLatin1String("_link");
+            QVERIFY(QFile::link(fileName, linkName));
+            items << KFileItem(QUrl::fromLocalFile(linkName), QString(), KFileItem::Unknown);
+        } else {
+            items << KFileItem(QUrl::fromLocalFile(fileName), QString(), KFileItem::Unknown);
+        }
+    }
+
+    QCOMPARE(KFileItemListProperties(items).supportsWriting(), expectedWriting);
+    // The answer for a list is the same as asking every item
+    const bool allWritable = std::all_of(items.cbegin(), items.cend(), [](const KFileItem &item) {
+        return item.isWritable();
+    });
+    QCOMPARE(allWritable, expectedWriting);
+}
+
+void KFileItemTest::testListPropertiesWritingUsesListedPermissions()
+{
+#ifndef Q_OS_UNIX
+    QSKIP("Unix only");
+#else
+    if (geteuid() == 0) {
+        QSKIP("Everything is writable for root");
+    }
+
+    // KFileItemListProperties asks the filesystem for one item per directory and takes the permissions
+    // that came with the listing for the others, because asking is a network round trip per item on a
+    // network mount. Prove that with items whose listed permissions are out of date.
+    QTemporaryDir tempDir;
+    KFileItemList items;
+    QStringList fileNames;
+    for (int i = 0; i < 3; ++i) {
+        const QString fileName = tempDir.path() + "/file" + QString::number(i);
+        QFile file(fileName);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.close();
+        KFileItem item(QUrl::fromLocalFile(fileName), QString(), KFileItem::Unknown);
+        QCOMPARE(item.permissions() & S_IWUSR, mode_t(S_IWUSR)); // reads the permissions now
+        items << item;
+        fileNames << fileName;
+    }
+    QVERIFY(KFileItemListProperties(items).supportsWriting());
+
+    // The last file becomes read-only behind the back of its item
+    QVERIFY(QFile::setPermissions(fileNames.at(2), QFile::ReadOwner));
+    QVERIFY(!items.at(2).isWritable());
+    QVERIFY(KFileItemListProperties(items).supportsWriting());
+    // ... which a refresh picks up
+    items[2].refresh();
+    QVERIFY(!KFileItemListProperties(items).supportsWriting());
+
+    // The item that is asked about is the first one of its directory
+    QVERIFY(QFile::setPermissions(fileNames.at(0), QFile::ReadOwner));
+    QVERIFY(!KFileItemListProperties(KFileItemList{items.at(0), items.at(1)}).supportsWriting());
+
+    // Listed permissions that don't grant writing are never taken as the answer
+    QVERIFY(QFile::setPermissions(fileNames.at(2), QFile::ReadOwner | QFile::WriteOwner));
+    QVERIFY(KFileItemListProperties(KFileItemList{items.at(1), items.at(2)}).supportsWriting());
+#endif
+}
+
 void KFileItemTest::testIconNameForUrl_data()
 {
     QTest::addColumn<QUrl>("url");
