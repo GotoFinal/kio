@@ -21,6 +21,9 @@ private Q_SLOTS:
     void testMoveFilesUpdatesClipboardOnce();
     void testPasteAfterDeleteFile();
     void testPasteAfterDeleteFiles();
+    void testManyUrls();
+    void testChangesAreAnnounced();
+    void testOtherClipboardContentIsLeftAlone();
 };
 
 #endif
