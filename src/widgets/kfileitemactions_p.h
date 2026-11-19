@@ -88,7 +88,11 @@ private Q_SLOTS:
 public:
     KFileItemActions *const q;
     KFileItemListProperties m_props;
-    QStringList m_mimeTypeList;
+    // The MIME types of the items of m_props, each of them once
+    const QStringList &mimeTypeList();
+
+    QStringList m_mimeTypeList; // use mimeTypeList()
+    bool m_mimeTypeListValid = true;
     KFileItemList m_fileOpenList;
     QActionGroup m_executeServiceActionGroup;
     QActionGroup m_runApplicationActionGroup;
